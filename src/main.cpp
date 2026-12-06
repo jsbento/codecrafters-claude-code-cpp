@@ -11,37 +11,48 @@
 #include "parser.hpp"
 
 namespace {
-  using tool_handler = std::function<std::string(const json&)>;
+  using tool_handler = std::function<std::string(const json&, const agent::ai_client&)>;
 
   // Each handler takes the tool call's parsed arguments and returns the text
   // sent back to the model. Errors are reported in that text so the model can
   // react to them.
   const std::unordered_map<std::string, tool_handler> tool_handlers = {
-    {"Read", [](const json& args) -> std::string {
+    {"Read", [](const json& args, const agent::ai_client&) -> std::string {
       const auto path = args.at("file_path").get<std::string>();
       auto content = utils::read_file(path);
       if (!content) return "Error: could not read file: " + path;
       return *std::move(content);
     }},
-    {"Write", [](const json& args) -> std::string {
+    {"Write", [](const json& args, const agent::ai_client&) -> std::string {
       const auto path = args.at("file_path").get<std::string>();
       const auto content = args.at("content").get<std::string>();
       if (!utils::write_file(path, content)) return "Error: could not write file: " + path;
       return "Wrote " + std::to_string(content.size()) + " bytes to " + path;
     }},
-    {"Bash", [](const json& args) -> std::string {
+    {"Bash", [](const json& args, const agent::ai_client&) -> std::string {
       auto result = utils::exec_cmd(args.at("command").get<std::string>());
       if (result.exit_code == 0) return std::move(result.output);
       return "Exit code " + std::to_string(result.exit_code) + "\n" + result.output;
     }},
+    {"Skill", [](const json& args, const agent::ai_client& client) -> std::string {
+      std::string skill_name = args.at("name").get<std::string>();
+      std::string skill_args = args.at("args").get<std::string>();
+
+      const skills::skill* skill = client.find_skill(skill_name);
+      if (skill == nullptr) return "No skill matching " + skill_name;
+
+      return (*skill).get_content({
+        .args = utils::split(skill_args, ' ')
+      });
+    }}
   };
 
-  std::string run_tool(const agent::tool_call& call) {
+  std::string run_tool(const agent::tool_call& call, const agent::ai_client& client) {
     auto it = tool_handlers.find(call.function.name);
     if (it == tool_handlers.end()) return "Error: unknown tool: " + call.function.name;
 
     try {
-      return it->second(json::parse(call.function.arguments));
+      return it->second(json::parse(call.function.arguments), client);
     } catch (const json::exception& e) {
       return std::string("Error: invalid arguments: ") + e.what();
     }
@@ -104,7 +115,7 @@ int main(int argc, char* argv[]) {
       for (const agent::tool_call& call : *tool_calls) {
         messages.push_back({
           .role = "tool",
-          .content = run_tool(call),
+          .content = run_tool(call, client),
           .tool_call_id = call.id,
         });
       }

@@ -62,6 +62,27 @@ namespace agent {
             {"required", json::array({"command"})}
           }}
         }}
+      },
+      {
+        {"type", "function"},
+        {"function", {
+          {"name", "Skill"},
+          {"description", "Load a skill's instructions into conversation"},
+          {"parameters", {
+            {"type", "object"},
+            {"properties", {
+              {"name", {
+                {"type", "string"},
+                {"description", "The name of the skill to use"}
+              }},
+              {"args", {
+                {"type", "string"},
+                {"description", "Optional arguments for the skill"}
+              }}
+            }},
+            {"required", json::array({"name"})}
+          }}
+        }}
       }
     });
   }
@@ -149,6 +170,7 @@ namespace agent {
     for (const auto& [name, skill] : _skills) {
       skills_msg += "- " + name + ": " + skill.description() + "\n";
     }
+    skills_msg += "\nIf a skill matches the user's request, call the Skill tool with its name and follow the instructions it returns.\n";
     messages.push_back(message{"system", std::move(skills_msg)});
   }
 
