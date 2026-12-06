@@ -27,6 +27,14 @@ namespace skills {
       const std::string& description() const {
         return _description;
       }
+
+      bool has_context() const {
+        return !_context.empty();
+      }
+
+      const std::string& context() const {
+        return _context;
+      }
     private:
       inline static const std::string metadata_delim = "---";
 
@@ -35,5 +43,6 @@ namespace skills {
       std::filesystem::path _path;
       std::string _name;
       std::string _description;
+      std::string _context;
   };
 }

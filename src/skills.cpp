@@ -71,14 +71,20 @@ namespace skills {
   void skill::load_metadata() {
     if (!std::filesystem::exists(_path)) return;
 
-    std::string metadata = utils::trim(utils::read_between(_path, metadata_delim, metadata_delim));
-    size_t separator = metadata.find('\n');
-    if (separator == std::string::npos) return;
+    std::string metadata = utils::read_between(_path, metadata_delim, metadata_delim);
 
-    std::string name = metadata.substr(0, separator);
-    std::string description = metadata.substr(separator + 1);
+    // Each line is "key: value"; match by key so order doesn't matter and
+    // optional keys (e.g. context) can be absent.
+    for (const std::string& line : utils::split(metadata, '\n')) {
+      size_t colon = line.find(':');
+      if (colon == std::string::npos) continue;
 
-    _name = name.substr(name.find(' ') + 1);
-    _description = description.substr(description.find(' ') + 1);
+      std::string key = utils::trim(line.substr(0, colon));
+      std::string value = utils::trim(line.substr(colon + 1));
+
+      if (key == "name") _name = value;
+      else if (key == "description") _description = value;
+      else if (key == "context") _context = value;
+    }
   }
 }

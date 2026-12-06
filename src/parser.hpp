@@ -14,10 +14,10 @@ namespace parser {
     };
 
     struct input {
-        input_type type;
-        std::string content;
-        std::string command; // todo: make enum
-        std::vector<std::string> args;
+        input_type type = input_type::MESSAGE;
+        std::string content{};
+        std::string command{}; // todo: make enum
+        std::vector<std::string> args{};
     };
 
     void parse_input(agent::ai_client& ai_client, const std::string& in, std::vector<input>& out);
