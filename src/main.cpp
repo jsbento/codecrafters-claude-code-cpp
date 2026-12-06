@@ -10,6 +10,7 @@
 #include "agents.hpp"
 #include "utils.hpp"
 #include "parser.hpp"
+#include "lsp_client.hpp"
 
 namespace {
   using tool_handler = std::function<std::string(const json&, agent::ai_client&)>;
@@ -57,6 +58,23 @@ namespace {
         return "Error: skill " + skill->name() + " failed: " + e.what();
       }
       return "Skill " + skill->name() + " ran in a separate context and returned: " + result;
+    }},
+    {"LSP", [](const json& args, agent::ai_client& client) -> std::string {
+      if (!client.has_lsp_enabled()) return "LSP not enabled";
+
+      try {
+        auto resp = client.lsp_client()->call(
+          args.at("operation").get<std::string>(),
+          {
+            {"filePath", args.at("filePath").get<std::string>()},
+            {"line", args.at("line").get<int>()},
+            {"character", args.at("character").get<int>()}
+          }
+        );
+        return resp.dump();
+      } catch (const std::exception& e) {
+        return std::string("LSP error: ") + e.what();
+      }
     }}
   };
 

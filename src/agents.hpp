@@ -1,5 +1,6 @@
 #pragma once
 
+#include <iostream>
 #include <map>
 #include <optional>
 #include <string>
@@ -9,6 +10,7 @@
 using json = nlohmann::json;
 
 #include "skills.hpp"
+#include "lsp_client.hpp"
 
 namespace agent {
   inline const std::string SKILLS_BASE_PATH = ".claude/skills";
@@ -40,6 +42,12 @@ namespace agent {
       ai_client(std::string host, std::string key)
         : _api_host{ std::move(host) }, _api_key{ std::move(key) }
       {
+        _lsp_client = LSPClient::from_environment();
+        if (_lsp_client.has_value()) {
+          std::cout << "LSP client connected" << std::endl;
+        } else {
+          std::cerr << "LSP client connection failed" << std::endl;
+        }
         load_skills();
       }
 
@@ -60,6 +68,14 @@ namespace agent {
       }
 
       void add_skill_messages(std::vector<message>& messages) const;
+
+      bool has_lsp_enabled() {
+        return _lsp_client != std::nullopt;
+      }
+
+      std::optional<LSPClient> lsp_client() {
+        return _lsp_client;
+      }
     private:
       void load_skills();
 
@@ -67,5 +83,6 @@ namespace agent {
       std::string _api_key;
       std::string _model;
       std::map<std::string, skills::skill> _skills; // keyed by skill name
+      std::optional<LSPClient> _lsp_client;
   };
 }
