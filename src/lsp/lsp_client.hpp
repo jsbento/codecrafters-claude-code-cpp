@@ -1,33 +1,25 @@
 // adapted from codecrafters provided lsp_client.hpp
 #pragma once
 
+#include <cstddef>
 #include <cstdlib>
 #include <optional>
-#include <set>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 
 #include <cpr/cpr.h>
 #include <nlohmann/json.hpp>
 
 namespace lsp {
   enum class operation {
-    GoToDefinition,
-    FindReferences,
-    Unknown
+    GO_TO_DEFINITION,
+    FIND_REFERENCES,
+    UNKNOWN
   };
 
-  namespace {
-    static const std::unordered_map<std::string, operation> _cmd_map = {
-      {"goToDefinition", operation::GoToDefinition},
-      {"findReferences", operation::FindReferences}
-    };
-  }
-
-  static operation get_lsp_op_from_cmd(const std::string& cmd) {
-    auto it = _cmd_map.find(cmd);
-    return (it != _cmd_map.end()) ? it->second : operation::Unknown;
-  }
+  // Maps the LSP tool's `operation` argument to an operation, or UNKNOWN.
+  operation get_lsp_op_from_cmd(const std::string& cmd);
 
   class client {
   public:
@@ -55,20 +47,42 @@ namespace lsp {
     std::string get_language_id(const std::string& path) const;
 
     bool has_uri(const std::string& uri) const {
-      return _open_uris.contains(uri);
+      return _open_docs.contains(uri);
     }
 
-    void add_uri(const std::string& uri) {
-      _open_uris.insert(uri);
-    }
+    // Opens the document with the server (didOpen) if it isn't open yet.
+    // Returns whether the document is open afterwards.
+    bool add_uri(const std::string& uri);
+
+    // Sends the file's current content (didChange) if the document is open
+    // and its content changed. Documents that aren't open are left alone:
+    // they get fresh content when first opened. Returns false on failure.
+    bool update_uri(const std::string& uri);
+
+    // Runs update_uri on every open document, e.g. after a shell command
+    // that may have changed files.
+    void update_open_uris();
 
     void remove_uri(const std::string& uri) {
-      _open_uris.erase(uri);
+      _open_docs.erase(uri);
+    }
+
+    // The open document's version (starting at 1), or 0 if it isn't open.
+    int get_uri_version(const std::string& uri) const {
+      auto it = _open_docs.find(uri);
+      return it == _open_docs.end() ? 0 : it->second.version;
     }
   private:
+    struct doc_state {
+      int version;
+      size_t content_hash; // skips didChange when a file was rewritten unchanged
+    };
+
+    // Sends a notification; logs and returns false on failure.
+    bool notify(const std::string& method, const nlohmann::json& params) const;
+
     std::string _url;
     nlohmann::json _extension_language_map;
-
-    std::set<std::string> _open_uris;
+    std::unordered_map<std::string, doc_state> _open_docs; // keyed by URI
   };
 }

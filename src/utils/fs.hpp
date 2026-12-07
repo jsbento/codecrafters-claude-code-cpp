@@ -15,6 +15,8 @@ namespace utils {
 
   std::string to_uri(const std::string& path);
   std::string to_path(const std::string& uri);
+  std::string to_absolute_path(const std::string& path);
+  std::string uri_to_absolute_path(const std::string& uri);
 
   std::string encode_path(const std::string& path);
   std::string decode_path(const std::string& path);

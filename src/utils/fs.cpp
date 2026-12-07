@@ -68,14 +68,21 @@ namespace utils {
   }
 
   std::string to_uri(const std::string& path) {
-    auto abs = std::filesystem::absolute(path).lexically_normal().string();
-    return "file://" + encode_path(abs);
+    return "file://" + encode_path(to_absolute_path(path));
   }
 
   std::string to_path(const std::string& uri) {
     const std::string prefix = "file://";
     std::string s = uri.rfind(prefix, 0) == 0 ? uri.substr(prefix.size()) : uri;
     return decode_path(s);
+  }
+
+  std::string to_absolute_path(const std::string& path) {
+    return std::filesystem::absolute(path).lexically_normal().string();
+  }
+
+  std::string uri_to_absolute_path(const std::string& uri) {
+    return to_absolute_path(to_path(uri));
   }
 
   std::string encode_path(const std::string& path) {
