@@ -3,11 +3,11 @@
 #include <cpr/cpr.h>
 
 #include "agents.hpp"
-#include "utils.hpp"
+#include "utils/fs.hpp"
 
 namespace agent {
   namespace {
-    json tools = json::array({
+    const json tools = json::array({
       {
         {"type", "function"},
         {"function", {

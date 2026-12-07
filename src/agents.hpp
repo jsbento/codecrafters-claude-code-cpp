@@ -1,19 +1,19 @@
 #pragma once
 
-#include <iostream>
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 using json = nlohmann::json;
 
 #include "skills.hpp"
-#include "lsp_client.hpp"
+#include "lsp/lsp_client.hpp"
 
 namespace agent {
-  inline const std::string SKILLS_BASE_PATH = ".claude/skills";
+  inline constexpr std::string_view SKILLS_BASE_PATH = ".claude/skills";
 
   struct tool_call {
     std::string id;
@@ -42,12 +42,7 @@ namespace agent {
       ai_client(std::string host, std::string key)
         : _api_host{ std::move(host) }, _api_key{ std::move(key) }
       {
-        _lsp_client = LSPClient::from_environment();
-        if (_lsp_client.has_value()) {
-          std::cout << "LSP client connected" << std::endl;
-        } else {
-          std::cerr << "LSP client connection failed" << std::endl;
-        }
+        _lsp_client = lsp::client::from_environment();
         load_skills();
       }
 
@@ -69,12 +64,13 @@ namespace agent {
 
       void add_skill_messages(std::vector<message>& messages) const;
 
-      bool has_lsp_enabled() {
-        return _lsp_client != std::nullopt;
+      bool has_lsp_enabled() const {
+        return _lsp_client.has_value();
       }
 
-      std::optional<LSPClient> lsp_client() {
-        return _lsp_client;
+      // Null when no LSP transport is configured.
+      lsp::client* lsp_client() {
+        return _lsp_client ? &*_lsp_client : nullptr;
       }
     private:
       void load_skills();
@@ -83,6 +79,6 @@ namespace agent {
       std::string _api_key;
       std::string _model;
       std::map<std::string, skills::skill> _skills; // keyed by skill name
-      std::optional<LSPClient> _lsp_client;
+      std::optional<lsp::client> _lsp_client;
   };
 }

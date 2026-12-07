@@ -1,16 +1,19 @@
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <functional>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "agents.hpp"
-#include "utils.hpp"
+#include "utils/str.hpp"
+#include "utils/fs.hpp"
+#include "utils/os.hpp"
 #include "parser.hpp"
-#include "lsp_client.hpp"
 
 namespace {
   using tool_handler = std::function<std::string(const json&, agent::ai_client&)>;
@@ -60,18 +63,65 @@ namespace {
       return "Skill " + skill->name() + " ran in a separate context and returned: " + result;
     }},
     {"LSP", [](const json& args, agent::ai_client& client) -> std::string {
-      if (!client.has_lsp_enabled()) return "LSP not enabled";
+      lsp::client* lsp = client.lsp_client();
+      if (lsp == nullptr) return "LSP not enabled";
+
+      const auto operation = args.value("operation", std::string{"goToDefinition"});
+      if (operation != "goToDefinition") return "Error: unsupported LSP operation: " + operation;
+
+      const auto file_path = args.at("filePath").get<std::string>();
+      const int line = args.at("line").get<int>();
+      const int character = args.at("character").get<int>();
+      if (line < 1 || character < 1) return "Error: line and character are 1-based and must be >= 1";
+
+      const std::string uri = utils::to_uri(file_path);
 
       try {
-        auto resp = client.lsp_client()->call(
-          args.at("operation").get<std::string>(),
-          {
-            {"filePath", args.at("filePath").get<std::string>()},
-            {"line", args.at("line").get<int>()},
-            {"character", args.at("character").get<int>()}
-          }
-        );
-        return resp.dump();
+        if (!lsp->has_uri(uri)) {
+          const std::string abs_path = std::filesystem::absolute(file_path).lexically_normal().string();
+          std::optional<std::string> content = utils::read_file(abs_path);
+          if (!content) return "Failed reading file: " + abs_path;
+
+          lsp->call("notify", {
+            {"method", "textDocument/didOpen"},
+            {"params", {
+              {"textDocument", {
+                {"uri", uri},
+                {"languageId", lsp->get_language_id(abs_path)},
+                {"version", 1},
+                {"text", *std::move(content)}
+              }}
+            }}
+          });
+          lsp->add_uri(uri);
+        }
+
+        const json resp = lsp->call("request", {
+          {"method", "textDocument/definition"},
+          {"params", {
+            {"textDocument", {{"uri", uri}}},
+            {"position", {
+              {"line", line - 1},
+              {"character", character - 1}
+            }}
+          }}
+        });
+
+        const json loc = resp.is_array()
+            ? (resp.empty() ? json() : resp.front())
+            : resp;
+        if (loc.is_null()) return "No definition found";
+
+        const auto& start = loc.at("range").at("start");
+        const std::string def_path = utils::to_path(loc.at("uri").get<std::string>());
+        const int start_line = start.at("line").get<int>();
+        const int start_char = start.at("character").get<int>();
+
+        std::error_code ec;
+        const std::filesystem::path rel = std::filesystem::relative(def_path, std::filesystem::current_path(), ec);
+        const std::string path = (!ec && !rel.empty()) ? rel.string() : def_path;
+
+        return path + ":" + std::to_string(start_line + 1) + ":" + std::to_string(start_char + 1);
       } catch (const std::exception& e) {
         return std::string("LSP error: ") + e.what();
       }

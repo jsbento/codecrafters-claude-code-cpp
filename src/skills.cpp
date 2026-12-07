@@ -2,7 +2,8 @@
 #include <filesystem>
 
 #include "skills.hpp"
-#include "utils.hpp"
+#include "utils/str.hpp"
+#include "utils/fs.hpp"
 
 namespace skills {
   namespace {

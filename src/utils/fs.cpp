@@ -1,23 +1,10 @@
-#include <array>
-#include <cstdio>
+#include <cctype>
 #include <fstream>
 #include <sstream>
 
-#include <sys/wait.h>
-
-#include "utils.hpp"
+#include "fs.hpp"
 
 namespace utils {
-  std::string trim(const std::string& str) {
-    const std::string whitespace = " \t\n\r\f\v";
-
-    size_t start = str.find_first_not_of(whitespace);
-    if (start == std::string::npos) return "";
-
-    size_t end = str.find_last_not_of(whitespace);
-    return str.substr(start, end - start + 1);
-  }
-
   std::optional<std::string> read_file(const std::filesystem::path& path) {
     std::ifstream file(path);
     if (!file.is_open()) return std::nullopt;
@@ -80,42 +67,57 @@ namespace utils {
     }
   }
 
-  cmd_result exec_cmd(const std::string& cmd) {
-    // Group the command so stderr is captured for every part of a compound
-    // command (`a; b`), not just the last one. The newline ends any trailing
-    // `#` comment before the closing brace.
-    const std::string full_cmd = "{ " + cmd + "\n} 2>&1";
-    FILE* pipe = popen(full_cmd.c_str(), "r");
-    if (!pipe) return {-1, "Error: failed to start command"};
-
-    std::array<char, 4096> buffer;
-    std::string output;
-    size_t n;
-    while ((n = fread(buffer.data(), 1, buffer.size(), pipe)) > 0) {
-      output.append(buffer.data(), n);
-    }
-
-    int status = pclose(pipe);
-    int exit_code = (status != -1 && WIFEXITED(status)) ? WEXITSTATUS(status) : -1;
-    return {exit_code, std::move(output)};
+  std::string to_uri(const std::string& path) {
+    auto abs = std::filesystem::absolute(path).lexically_normal().string();
+    return "file://" + encode_path(abs);
   }
 
-  std::vector<std::string> split(const std::string& str, char delim) {
-    std::vector<std::string> parts;
-    std::stringstream ss(str);
-    std::string part;
-
-    while (std::getline(ss, part, delim)) {
-      if (!part.empty()) parts.push_back(std::move(part));
-    }
-    return parts;
+  std::string to_path(const std::string& uri) {
+    const std::string prefix = "file://";
+    std::string s = uri.rfind(prefix, 0) == 0 ? uri.substr(prefix.size()) : uri;
+    return decode_path(s);
   }
 
-  std::string join(const std::vector<std::string>& words, const std::string& sep) {
+  std::string encode_path(const std::string& path) {
+    const char* hex = "0123456789ABCDEF";
     std::string out;
-    for (size_t i = 0; i < words.size(); i++) {
-      if (i > 0) out += sep;
-      out += words[i];
+    out.reserve(path.size());
+    for (unsigned char c : path) {
+      bool safe = std::isalnum(c) || c == '-' || c == '.' || c == '_' ||
+                  c == '~' || c == '/';
+      if (safe) {
+        out += static_cast<char>(c);
+      } else {
+        out += '%';
+        out += hex[c >> 4];
+        out += hex[c & 0xF];
+      }
+    }
+    return out;
+  }
+
+  std::string decode_path(const std::string& path) {
+    std::string out;
+    out.reserve(path.size());
+    for (size_t i = 0; i < path.size(); i++) {
+      if (path[i] == '%' && i + 2 < path.size()) {
+        auto hexval = [](char c) -> int {
+          if (c >= '0' && c <= '9')
+            return c - '0';
+          if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+          if (c >= 'A' && c <= 'F')
+            return c - 'A' + 10;
+          return -1;
+        };
+        int hi = hexval(path[i + 1]), lo = hexval(path[i + 2]);
+        if (hi >= 0 && lo >= 0) {
+          out += static_cast<char>((hi << 4) | lo);
+          i += 2;
+          continue;
+        }
+      }
+      out += path[i];
     }
     return out;
   }
