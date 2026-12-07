@@ -66,8 +66,9 @@ namespace {
       lsp::client* lsp = client.lsp_client();
       if (lsp == nullptr) return "LSP not enabled";
 
-      const auto operation = args.value("operation", std::string{"goToDefinition"});
-      if (operation != "goToDefinition") return "Error: unsupported LSP operation: " + operation;
+      const std::string op = args["operation"].get<std::string>();
+      lsp::operation operation = lsp::get_lsp_op_from_cmd(op);
+      if (operation == lsp::operation::Unknown) return "Error: unsupported LSP operation: " + op;
 
       const auto file_path = args.at("filePath").get<std::string>();
       const int line = args.at("line").get<int>();
@@ -96,32 +97,74 @@ namespace {
           lsp->add_uri(uri);
         }
 
-        const json resp = lsp->call("request", {
-          {"method", "textDocument/definition"},
-          {"params", {
-            {"textDocument", {{"uri", uri}}},
-            {"position", {
-              {"line", line - 1},
-              {"character", character - 1}
-            }}
-          }}
-        });
+        switch (operation) {
+          case lsp::operation::GoToDefinition: {
+            const json resp = lsp->call("request", {
+              {"method", "textDocument/definition"},
+              {"params", {
+                {"textDocument", {{"uri", uri}}},
+                {"position", {
+                  {"line", line - 1},
+                  {"character", character - 1}
+                }}
+              }}
+            });
 
-        const json loc = resp.is_array()
-            ? (resp.empty() ? json() : resp.front())
-            : resp;
-        if (loc.is_null()) return "No definition found";
+            const json loc = resp.is_array()
+                ? (resp.empty() ? json() : resp.front())
+                : resp;
+            if (loc.is_null()) return "No definition found";
 
-        const auto& start = loc.at("range").at("start");
-        const std::string def_path = utils::to_path(loc.at("uri").get<std::string>());
-        const int start_line = start.at("line").get<int>();
-        const int start_char = start.at("character").get<int>();
+            const auto& start = loc.at("range").at("start");
+            const std::string def_path = utils::to_path(loc.at("uri").get<std::string>());
+            const int start_line = start.at("line").get<int>();
+            const int start_char = start.at("character").get<int>();
 
-        std::error_code ec;
-        const std::filesystem::path rel = std::filesystem::relative(def_path, std::filesystem::current_path(), ec);
-        const std::string path = (!ec && !rel.empty()) ? rel.string() : def_path;
+            std::error_code ec;
+            const std::filesystem::path rel = std::filesystem::relative(def_path, std::filesystem::current_path(), ec);
+            const std::string path = (!ec && !rel.empty()) ? rel.string() : def_path;
 
-        return path + ":" + std::to_string(start_line + 1) + ":" + std::to_string(start_char + 1);
+            return path + ":" + std::to_string(start_line + 1) + ":" + std::to_string(start_char + 1);
+          }
+          case lsp::operation::FindReferences: {
+            const json resp = lsp->call("request", {
+              {"method", "textDocument/references"},
+              {"params", {
+                {"textDocument", {{"uri", uri}}},
+                {"position", {
+                  {"line", line - 1},
+                  {"character", character - 1}
+                }},
+                {"context", {{"includeDeclaration", true}}}
+              }}
+            });
+            if (resp.empty() || !resp.is_array()) return "No references found";
+
+            std::vector<std::string> files;
+            std::unordered_map<std::string, std::vector<std::pair<int, int>>> file_refs;
+            for (const auto& entry : resp) {
+              std::error_code ec;
+              std::string path = std::filesystem::relative(utils::to_path(entry["uri"].get<std::string>()), std::filesystem::current_path(), ec);
+              if (ec || path.empty()) continue;
+
+              int line = entry["range"]["start"]["line"].get<int>() + 1;
+              int character = entry["range"]["start"]["character"].get<int>() + 1;
+              if (file_refs.find(path) == file_refs.end()) files.push_back(path);
+              file_refs[path].push_back({line, character});
+            }
+
+            std::string message = "Found " + std::to_string(resp.size()) + " references across " + std::to_string(files.size()) + " files:\n";
+            for (const auto& path : files) {
+              message += "\n" + path + "\n";
+              for (const auto&[line, character] : file_refs[path]) {
+                message += "  Line " + std::to_string(line) + ":" + std::to_string(character) + "\n";
+              }
+            }
+            return message;
+          }
+          default:
+            return "Error: unsupported LSP operation: " + op;
+        }
       } catch (const std::exception& e) {
         return std::string("LSP error: ") + e.what();
       }

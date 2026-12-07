@@ -11,6 +11,24 @@
 #include <nlohmann/json.hpp>
 
 namespace lsp {
+  enum class operation {
+    GoToDefinition,
+    FindReferences,
+    Unknown
+  };
+
+  namespace {
+    static const std::unordered_map<std::string, operation> _cmd_map = {
+      {"goToDefinition", operation::GoToDefinition},
+      {"findReferences", operation::FindReferences}
+    };
+  }
+
+  static operation get_lsp_op_from_cmd(const std::string& cmd) {
+    auto it = _cmd_map.find(cmd);
+    return (it != _cmd_map.end()) ? it->second : operation::Unknown;
+  }
+
   class client {
   public:
     client() {

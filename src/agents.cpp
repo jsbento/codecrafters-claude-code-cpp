@@ -94,7 +94,7 @@ namespace agent {
             {"properties", {
               {"operation", {
                 {"type", "string"},
-                {"enum", json::array({"goToDefinition"})}
+                {"enum", json::array({"goToDefinition", "findReferences"})}
               }},
               {"filePath", {
                 {"type", "string"},
