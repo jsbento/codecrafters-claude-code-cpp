@@ -2,7 +2,9 @@
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <iostream>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -20,6 +22,11 @@
 namespace {
   using tool_handler = std::function<std::string(const json&, agent::ai_client&)>;
   constexpr size_t default_max_turns = 50;
+
+  // Held by Write and Bash, the tools that change files, so concurrent agents
+  // (parallel subagents) never interleave their edits. Each tool call holds
+  // it whole, including its LSP sync, so diagnostics match the change made.
+  std::mutex file_mutation_mutex;
   std::string run_agent_loop(agent::ai_client&, std::vector<agent::message>&, size_t max_turns = default_max_turns);
 
   // Formats a file URI for the model: relative to the working directory when
@@ -44,18 +51,31 @@ namespace {
     {"Write", [](const json& args, agent::ai_client& client) -> std::string {
       const auto path = args.at("file_path").get<std::string>();
       const auto content = args.at("content").get<std::string>();
+      std::lock_guard l{ file_mutation_mutex };
       if (!utils::write_file(path, content)) return "Error: could not write file: " + path;
-      if (lsp::client* lsp = client.lsp_client(); lsp && !lsp->update_uri(utils::to_uri(path))) {
-        std::cerr << "Failed updating LSP document for: " << path << '\n';
+      std::string resp = "Wrote " + std::to_string(content.size()) + " bytes to " + path;
+      if (lsp::client* lsp = client.lsp_client()) {
+        const std::string uri = utils::to_uri(path);
+        if (!lsp->update_uri(uri)) {
+          std::cerr << "Failed updating LSP document for: " << path << '\n';
+        } else {
+          // Diagnostics arrive asynchronously. Wait for this edit's report so
+          // the read before the next model request finds it; the result text
+          // itself stays as is (append_new_diagnostics adds the feedback).
+          lsp->wait_for_diagnostics(uri);
+        }
       }
-      return "Wrote " + std::to_string(content.size()) + " bytes to " + path;
+      return resp;
     }},
     {"Bash", [](const json& args, agent::ai_client& client) -> std::string {
+      std::lock_guard l{ file_mutation_mutex };
       auto result = utils::exec_cmd(args.at("command").get<std::string>());
+      std::string resp = result.exit_code == 0
+        ? std::move(result.output)
+        : "Exit code" + std::to_string(result.exit_code) + "\n" + result.output;
       // The command may have edited files the LSP has open.
       if (lsp::client* lsp = client.lsp_client()) lsp->update_open_uris();
-      if (result.exit_code == 0) return std::move(result.output);
-      return "Exit code " + std::to_string(result.exit_code) + "\n" + result.output;
+      return resp;
     }},
     {"Skill", [](const json& args, agent::ai_client& client) -> std::string {
       const auto skill_name = args.at("name").get<std::string>();
@@ -157,6 +177,15 @@ namespace {
     }}
   };
 
+  // Tools that may run at the same time as each other. Write and Bash change
+  // files, so each runs alone, in the order the model requested. Forked
+  // skills count as concurrent: running subagents in parallel is the point;
+  // file_mutation_mutex keeps their Writes and Bash commands from overlapping.
+  bool runs_concurrently(const agent::tool_call& call) {
+    const std::string& name = call.function.name;
+    return name == "Read" || name == "LSP" || name == "Skill";
+  }
+
   std::string run_tool(const agent::tool_call& call, agent::ai_client& client) {
     auto it = tool_handlers.find(call.function.name);
     if (it == tool_handlers.end()) return "Error: unknown tool: " + call.function.name;
@@ -168,11 +197,41 @@ namespace {
     }
   }
 
+  // Reads queued LSP notifications and appends the diagnostics the model
+  // hasn't seen to the latest tool result. Called before each model request.
+  void append_new_diagnostics(agent::ai_client& client, std::vector<agent::message>& messages) {
+    lsp::client* lsp = client.lsp_client();
+    if (lsp == nullptr) return;
+    lsp->drain_notifications();
+    // Issues stay pending until there is a tool result to carry them.
+    if (messages.empty() || messages.back().role != "tool") return;
+
+    const std::vector<lsp::diagnostic> fresh = lsp->take_new_diagnostics();
+    if (fresh.empty()) return;
+
+    // Grouped by file (they arrive sorted by URI), relative path, 1-based positions.
+    std::string text = "\n\n<new-diagnostics>The following new diagnostic issues were detected:\n";
+    std::string last_uri;
+    for (const lsp::diagnostic& d : fresh) {
+      if (d.uri != last_uri) {
+        text += display_path(d.uri) + ":\n";
+        last_uri = d.uri;
+      }
+      text += "  [Line " + std::to_string(d.line + 1) + ":" + std::to_string(d.character + 1) + "] " + d.message + "\n";
+    }
+    text += "</new-diagnostics>";
+
+    std::optional<std::string>& content = messages.back().content;
+    if (!content) content.emplace();
+    *content += text;
+  }
+
   // Sends `messages` and runs requested tools until the model replies without
   // tool calls, then returns that reply's text. Throws std::runtime_error if
   // the model is still calling tools after `max_turns` requests.
   std::string run_agent_loop(agent::ai_client& client, std::vector<agent::message>& messages, size_t max_turns) {
     for (size_t turn = 0; turn < max_turns; turn++) {
+      append_new_diagnostics(client, messages);
       client.do_req(messages);
 
       const size_t assistant_idx = messages.size() - 1;
@@ -180,14 +239,36 @@ namespace {
         return messages[assistant_idx].content.value_or("");
       }
 
-      // Reserve up front so the reference below survives the push_backs,
-      // avoiding a copy of the tool call list.
-      messages.reserve(messages.size() + messages[assistant_idx].tool_calls->size());
-      for (const agent::tool_call& call : *messages[assistant_idx].tool_calls) {
+      // Copied: `messages` grows below, which may move the assistant message.
+      const std::vector<agent::tool_call> calls = *messages[assistant_idx].tool_calls;
+      std::vector<std::string> results(calls.size());
+
+      // Runs of adjacent concurrent tools go in parallel; any other tool runs
+      // alone. Results keep the model's order either way.
+      for (size_t i = 0; i < calls.size();) {
+        if (!runs_concurrently(calls[i])) {
+          results[i] = run_tool(calls[i], client);
+          i++;
+          continue;
+        }
+        size_t end = i;
+        while (end < calls.size() && runs_concurrently(calls[end])) end++;
+
+        std::vector<std::future<std::string>> batch;
+        for (size_t j = i; j < end; j++) {
+          batch.push_back(std::async(std::launch::async, run_tool, std::cref(calls[j]), std::ref(client)));
+        }
+        // get() rethrows a tool's exception here, as a sequential call would.
+        // If one throws, the remaining futures' destructors wait for their threads.
+        for (size_t j = i; j < end; j++) results[j] = batch[j - i].get();
+        i = end;
+      }
+
+      for (size_t i = 0; i < calls.size(); i++) {
         messages.push_back({
           .role = "tool",
-          .content = run_tool(call, client),
-          .tool_call_id = call.id,
+          .content = std::move(results[i]),
+          .tool_call_id = calls[i].id,
         });
       }
     }

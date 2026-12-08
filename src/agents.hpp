@@ -1,5 +1,6 @@
 #pragma once
 
+#include <future>
 #include <map>
 #include <optional>
 #include <string>
@@ -42,8 +43,14 @@ namespace agent {
       ai_client(std::string host, std::string key)
         : _api_host{ std::move(host) }, _api_key{ std::move(key) }
       {
-        _lsp_client = lsp::client::from_environment();
+        // The LSP client's constructor waits on a server round trip; read the
+        // skill files meanwhile. The two touch different members.
+        std::future<void> lsp_init;
+        if (lsp::client::available()) {
+          lsp_init = std::async(std::launch::async, [this] { _lsp_client.emplace(); });
+        }
         load_skills();
+        if (lsp_init.valid()) lsp_init.get(); // rethrows a failed LSP setup
       }
 
       void set_model(std::string model) { _model = std::move(model); }
